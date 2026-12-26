@@ -1,0 +1,1287 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Home,
+  CheckSquare,
+  MessageCircle,
+  Radio,
+  MapPin,
+  Bell,
+  Users,
+  Plus,
+  Trash2,
+  Edit3,
+  Send,
+  Paperclip,
+  Mic,
+  Volume2,
+  VolumeX,
+  RefreshCw,
+  Navigation,
+  Clock,
+  CloudSun,
+  ShieldCheck,
+  Check,
+  X,
+  LogOut,
+  Camera,
+  Crosshair,
+} from 'lucide-react';
+
+const DEFAULT_TOPICS = [
+  { id: 'tasks', title: 'משימות בית', color: 'from-blue-600 to-indigo-700', emoji: '🧹' },
+  { id: 'groceries', title: 'קניות לסופר', color: 'from-emerald-600 to-teal-700', emoji: '🛒' },
+  { id: 'bills', title: 'חשבונות ותשלומים', color: 'from-amber-600 to-orange-700', emoji: '💳' },
+  { id: 'calendar', title: 'לוח זמנים ואירועים', color: 'from-purple-600 to-fuchsia-700', emoji: '📅' },
+  { id: 'repairs', title: 'תחזוקה ותיקונים', color: 'from-rose-600 to-red-700', emoji: '🛠️' },
+  { id: 'car', title: 'רכב ודלק', color: 'from-cyan-600 to-sky-700', emoji: '🚗' },
+];
+
+const DEFAULT_CENTER = { lat: 32.8275, lng: 35.0858, label: 'קריית ביאליק' };
+
+const STORAGE_KEYS = {
+  users: 'family_hub_users_v1',
+  currentUserId: 'family_hub_current_user_v1',
+  topics: 'family_hub_topics_v1',
+  tasks: 'family_hub_tasks_v1',
+  messages: 'family_hub_messages_v1',
+  voiceNotes: 'family_hub_voice_notes_v1',
+  notifications: 'family_hub_notifications_v1',
+  locations: 'family_hub_locations_v1',
+};
+
+function loadJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveJson(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function escapeHtml(str = '') {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function haversineMeters(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function weatherCodeToHebrew(code) {
+  if (code === 0) return { text: 'בהיר', icon: '☀️' };
+  if ([1, 2].includes(code)) return { text: 'מעונן חלקית', icon: '⛅' };
+  if (code === 3) return { text: 'מעונן', icon: '☁️' };
+  if ([45, 48].includes(code)) return { text: 'ערפל', icon: '🌫️' };
+  if ([51, 53, 55, 61, 63, 65, 80, 81, 82].includes(code)) return { text: 'גשם', icon: '🌧️' };
+  if ([95, 96, 99].includes(code)) return { text: 'סופת רעמים', icon: '⛈️' };
+  return { text: 'משתנה', icon: '🌤️' };
+}
+
+export default function App() {
+  const [users, setUsers] = useState(() => loadJson(STORAGE_KEYS.users, []));
+  const [currentUserId, setCurrentUserId] = useState(() => loadJson(STORAGE_KEYS.currentUserId, null));
+  const [topics, setTopics] = useState(() => loadJson(STORAGE_KEYS.topics, DEFAULT_TOPICS));
+  const [tasks, setTasks] = useState(() => loadJson(STORAGE_KEYS.tasks, []));
+  const [messages, setMessages] = useState(() => loadJson(STORAGE_KEYS.messages, []));
+  const [voiceNotes, setVoiceNotes] = useState(() => loadJson(STORAGE_KEYS.voiceNotes, []));
+  const [notifications, setNotifications] = useState(() => loadJson(STORAGE_KEYS.notifications, []));
+  const [locations, setLocations] = useState(() => loadJson(STORAGE_KEYS.locations, {}));
+
+  const [activeTab, setActiveTab] = useState('home');
+  const [selectedTopicId, setSelectedTopicId] = useState(null);
+
+  // Registration state
+  const [regName, setRegName] = useState('');
+  const [regPhoto, setRegPhoto] = useState('');
+
+  // Topic modal state
+  const [topicModalOpen, setTopicModalOpen] = useState(false);
+  const [editingTopicId, setEditingTopicId] = useState(null);
+  const [topicTitle, setTopicTitle] = useState('');
+  const [topicEmoji, setTopicEmoji] = useState('📌');
+
+  // Task form
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [newTaskAssignee, setNewTaskAssignee] = useState('');
+  const [newTaskPriority, setNewTaskPriority] = useState('רגיל');
+
+  // Chat form
+  const [chatText, setChatText] = useState('');
+  const [chatAttachment, setChatAttachment] = useState(null);
+
+  // Clock & Weather
+  const [now, setNow] = useState(() => new Date());
+  const [weather, setWeather] = useState(null);
+  const [weatherCoords, setWeatherCoords] = useState(DEFAULT_CENTER);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+
+  // Walkie-Talkie state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [autoPlayVoice, setAutoPlayVoice] = useState(true);
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const recordTimerRef = useRef(null);
+  const lastPlayedIdRef = useRef(null);
+  const audioPlayerRef = useRef(null);
+
+  // Map state
+  const [sharingLocation, setSharingLocation] = useState(false);
+  const [locationStatus, setLocationStatus] = useState('בבית');
+  const [focusUserId, setFocusUserId] = useState(null);
+  const [centerTrigger, setCenterTrigger] = useState(0);
+  const watchIdRef = useRef(null);
+  const lastLocationPushRef = useRef({ ts: 0, lat: null, lng: null });
+  const mapContainerRef = useRef(null);
+  const mapInstanceRef = useRef(null);
+  const markersLayerRef = useRef(null);
+  const userMovedMapRef = useRef(false);
+
+  useEffect(() => saveJson(STORAGE_KEYS.users, users), [users]);
+  useEffect(() => saveJson(STORAGE_KEYS.currentUserId, currentUserId), [currentUserId]);
+  useEffect(() => saveJson(STORAGE_KEYS.topics, topics), [topics]);
+  useEffect(() => saveJson(STORAGE_KEYS.tasks, tasks), [tasks]);
+  useEffect(() => saveJson(STORAGE_KEYS.messages, messages), [messages]);
+  useEffect(() => saveJson(STORAGE_KEYS.voiceNotes, voiceNotes), [voiceNotes]);
+  useEffect(() => saveJson(STORAGE_KEYS.notifications, notifications), [notifications]);
+  useEffect(() => saveJson(STORAGE_KEYS.locations, locations), [locations]);
+
+  const currentUser = useMemo(
+    () => users.find((u) => u.id === currentUserId) || null,
+    [users, currentUserId]
+  );
+
+  const pendingUsers = useMemo(() => users.filter((u) => u.status === 'pending'), [users]);
+  const approvedUsers = useMemo(() => users.filter((u) => u.status === 'approved'), [users]);
+
+  // Live clock
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Fetch weather
+  const fetchWeather = async (lat = weatherCoords.lat, lng = weatherCoords.lng, label = weatherCoords.label) => {
+    setWeatherLoading(true);
+    try {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&timezone=auto`;
+      const res = await fetch(url);
+      const data = await res.json();
+      setWeather({
+        label,
+        temp: Math.round(data.current?.temperature_2m ?? 0),
+        humidity: data.current?.relative_humidity_2m ?? 0,
+        wind: Math.round(data.current?.wind_speed_10m ?? 0),
+        code: data.current?.weather_code ?? 0,
+        max: Math.round(data.daily?.temperature_2m_max?.[0] ?? 0),
+        min: Math.round(data.daily?.temperature_2m_min?.[0] ?? 0),
+      });
+    } catch {
+      // ignore network error
+    } finally {
+      setWeatherLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchWeather(weatherCoords.lat, weatherCoords.lng, weatherCoords.label);
+  }, [weatherCoords.lat, weatherCoords.lng]);
+
+  const detectWeatherLocation = () => {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const next = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          label: 'המיקום שלי',
+        };
+        setWeatherCoords(next);
+      },
+      () => {}
+    );
+  };
+
+  const pushNotification = (text) => {
+    const entry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      text,
+      time: new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }),
+      read: false,
+    };
+    setNotifications((prev) => [entry, ...prev].slice(0, 40));
+  };
+
+  // Registration
+  const handlePhotoUpload = (e, setter) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setter(String(reader.result || ''));
+    reader.readAsDataURL(file);
+  };
+
+  const handleRegister = (e) => {
+    e.preventDefault();
+    if (!regName.trim()) return;
+    const isFirstUser = users.length === 0;
+    const newUser = {
+      id: `u_${Date.now()}`,
+      name: regName.trim(),
+      photo: regPhoto || '',
+      role: isFirstUser ? 'admin' : 'member',
+      status: isFirstUser ? 'approved' : 'pending',
+      createdAt: Date.now(),
+    };
+    setUsers((prev) => [...prev, newUser]);
+    setCurrentUserId(newUser.id);
+    setRegName('');
+    setRegPhoto('');
+    if (!isFirstUser) {
+      pushNotification(`בקשת הצטרפות חדשה: ${newUser.name}`);
+    }
+  };
+
+  const approveUser = (userId) => {
+    setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, status: 'approved' } : u)));
+    const target = users.find((u) => u.id === userId);
+    if (target) pushNotification(`${target.name} אושר/ה כחבר/ת בית`);
+  };
+
+  const rejectUser = (userId) => {
+    setUsers((prev) => prev.filter((u) => u.id !== userId));
+  };
+
+  // Topics CRUD
+  const openAddTopic = () => {
+    setEditingTopicId(null);
+    setTopicTitle('');
+    setTopicEmoji('📌');
+    setTopicModalOpen(true);
+  };
+
+  const openEditTopic = (topic) => {
+    setEditingTopicId(topic.id);
+    setTopicTitle(topic.title);
+    setTopicEmoji(topic.emoji || '📌');
+    setTopicModalOpen(true);
+  };
+
+  const saveTopic = (e) => {
+    e.preventDefault();
+    if (!topicTitle.trim()) return;
+    if (editingTopicId) {
+      setTopics((prev) =>
+        prev.map((t) => (t.id === editingTopicId ? { ...t, title: topicTitle.trim(), emoji: topicEmoji } : t))
+      );
+    } else {
+      setTopics((prev) => [
+        ...prev,
+        {
+          id: `t_${Date.now()}`,
+          title: topicTitle.trim(),
+          emoji: topicEmoji || '📌',
+          color: 'from-slate-700 to-slate-800',
+        },
+      ]);
+    }
+    setTopicModalOpen(false);
+  };
+
+  const deleteTopic = (id) => {
+    setTopics((prev) => prev.filter((t) => t.id !== id));
+    if (selectedTopicId === id) setSelectedTopicId(null);
+  };
+
+  // Tasks
+  const addTask = (e) => {
+    e.preventDefault();
+    if (!newTaskTitle.trim() || !selectedTopicId) return;
+    const task = {
+      id: `task_${Date.now()}`,
+      topicId: selectedTopicId,
+      title: newTaskTitle.trim(),
+      assignee: newTaskAssignee || currentUser?.name || 'כולם',
+      priority: newTaskPriority,
+      done: false,
+      createdBy: currentUser?.name || '',
+    };
+    setTasks((prev) => [task, ...prev]);
+    setNewTaskTitle('');
+    pushNotification(`משימה חדשה: ${task.title}`);
+  };
+
+  const toggleTask = (id) => {
+    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)));
+  };
+
+  const deleteTask = (id) => {
+    setTasks((prev) => prev.filter((t) => t.id !== id));
+  };
+
+  // Chat
+  const handleChatAttachment = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setChatAttachment({
+        name: file.name,
+        type: file.type,
+        dataUrl: String(reader.result || ''),
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const sendMessage = (e) => {
+    e.preventDefault();
+    if (!chatText.trim() && !chatAttachment) return;
+    const msg = {
+      id: `m_${Date.now()}`,
+      senderId: currentUser.id,
+      senderName: currentUser.name,
+      senderPhoto: currentUser.photo,
+      text: chatText.trim(),
+      attachment: chatAttachment,
+      time: new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }),
+    };
+    setMessages((prev) => [...prev, msg]);
+    setChatText('');
+    setChatAttachment(null);
+  };
+
+  // Walkie-Talkie
+  const unlockAudioForSafari = () => {
+    setAudioUnlocked(true);
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.play().catch(() => {});
+    }
+  };
+
+  const startRecording = async () => {
+    unlockAudioForSafari();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        const reader = new FileReader();
+        reader.onload = () => {
+          const note = {
+            id: `v_${Date.now()}`,
+            senderId: currentUser.id,
+            senderName: currentUser.name,
+            audioDataUrl: String(reader.result || ''),
+            duration: recordSeconds || 1,
+            time: new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }),
+          };
+          lastPlayedIdRef.current = note.id;
+          setVoiceNotes((prev) => [note, ...prev].slice(0, 30));
+          pushNotification(`שידור ווקי-טוקי מ-${currentUser.name}`);
+        };
+        reader.readAsDataURL(blob);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+    } catch {
+      alert('לא ניתן לגשת למיקרופון. יש לאשר הרשאת מיקרופון בדפדפן.');
+    }
+  };
+
+  const stopRecording = () => {
+    if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+    setIsRecording(false);
+  };
+
+  useEffect(() => {
+    if (!autoPlayVoice || !audioUnlocked || voiceNotes.length === 0) return;
+    const latest = voiceNotes[0];
+    if (latest.senderId === currentUser?.id) return;
+    if (lastPlayedIdRef.current === latest.id) return;
+    lastPlayedIdRef.current = latest.id;
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.src = latest.audioDataUrl;
+      audioPlayerRef.current.play().catch(() => {});
+    }
+  }, [voiceNotes, autoPlayVoice, audioUnlocked, currentUser?.id]);
+
+  // Location sharing with throttling
+  const pushUserLocation = (coords, force = false) => {
+    if (!currentUser || currentUser.status !== 'approved') return;
+    const nowTs = Date.now();
+    const prev = lastLocationPushRef.current;
+    const moved =
+      prev.lat == null || prev.lng == null
+        ? true
+        : haversineMeters(prev.lat, prev.lng, coords.latitude, coords.longitude) >= 20;
+    const elapsed = nowTs - prev.ts >= 10000;
+
+    if (!force && !moved && !elapsed) return;
+
+    lastLocationPushRef.current = { ts: nowTs, lat: coords.latitude, lng: coords.longitude };
+    setLocations((prevMap) => ({
+      ...prevMap,
+      [currentUser.id]: {
+        lat: coords.latitude,
+        lng: coords.longitude,
+        status: locationStatus,
+        updatedAt: nowTs,
+      },
+    }));
+  };
+
+  useEffect(() => {
+    if (!sharingLocation || !navigator.geolocation) {
+      if (watchIdRef.current != null) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      return;
+    }
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => pushUserLocation(pos.coords, false),
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+    );
+    return () => {
+      if (watchIdRef.current != null) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+    };
+  }, [sharingLocation, locationStatus, currentUser?.id]);
+
+  const updateLocationNow = () => {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => pushUserLocation(pos.coords, true),
+      () => alert('לא הצלחנו לקבל מיקום כרגע.')
+    );
+  };
+
+  // Leaflet map initialization & updates
+  useEffect(() => {
+    if (activeTab !== 'map' || !mapContainerRef.current) return;
+
+    const ensureLeaflet = () =>
+      new Promise((resolve) => {
+        if (window.L) return resolve(window.L);
+        if (!document.getElementById('leaflet-css')) {
+          const link = document.createElement('link');
+          link.id = 'leaflet-css';
+          link.rel = 'stylesheet';
+          link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+          document.head.appendChild(link);
+        }
+        const existing = document.getElementById('leaflet-js');
+        if (existing) {
+          existing.addEventListener('load', () => resolve(window.L));
+          return;
+        }
+        const script = document.createElement('script');
+        script.id = 'leaflet-js';
+        script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+        script.onload = () => resolve(window.L);
+        document.body.appendChild(script);
+      });
+
+    let cancelled = false;
+    ensureLeaflet().then((L) => {
+      if (cancelled || !mapContainerRef.current) return;
+
+      if (!mapInstanceRef.current) {
+        const map = L.map(mapContainerRef.current).setView([DEFAULT_CENTER.lat, DEFAULT_CENTER.lng], 13);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          attribution: '&copy; OpenStreetMap',
+        }).addTo(map);
+        map.on('dragstart zoomstart', () => {
+          userMovedMapRef.current = true;
+        });
+        markersLayerRef.current = L.layerGroup().addTo(map);
+        mapInstanceRef.current = map;
+      }
+
+      const map = mapInstanceRef.current;
+      const layer = markersLayerRef.current;
+      layer.clearLayers();
+      setTimeout(() => map.invalidateSize(), 120);
+
+      const bounds = [];
+      approvedUsers.forEach((u) => {
+        const loc = locations[u.id];
+        if (!loc) return;
+        const isFresh = Date.now() - loc.updatedAt < 5 * 60 * 1000;
+        const borderColor = isFresh ? '#10b981' : '#f59e0b';
+        const iconHtml = `
+          <div style="width:44px;height:44px;border-radius:9999px;border:3px solid ${borderColor};overflow:hidden;background:#0f172a;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;box-shadow:0 4px 12px rgba(0,0,0,.4)">
+            ${
+              u.photo
+                ? `<img src="${escapeHtml(u.photo)}" style="width:100%;height:100%;object-fit:cover" />`
+                : escapeHtml(u.name.slice(0, 2))
+            }
+          </div>`;
+        const marker = L.marker([loc.lat, loc.lng], {
+          icon: L.divIcon({ html: iconHtml, className: '', iconSize: [44, 44], iconAnchor: [22, 22] }),
+        }).addTo(layer);
+
+        marker.bindPopup(
+          `<div dir="rtl" style="font-family:sans-serif"><strong>${escapeHtml(u.name)}</strong><br/>סטטוס: ${escapeHtml(loc.status || 'פעיל')}</div>`
+        );
+        bounds.push([loc.lat, loc.lng]);
+
+        if (focusUserId === u.id) {
+          map.setView([loc.lat, loc.lng], 16);
+          marker.openPopup();
+        }
+      });
+
+      if (!focusUserId && bounds.length > 0 && (!userMovedMapRef.current || centerTrigger > 0)) {
+        if (bounds.length === 1) {
+          map.setView(bounds[0], 15);
+        } else {
+          map.fitBounds(bounds, { padding: [40, 40] });
+        }
+        userMovedMapRef.current = false;
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, approvedUsers, locations, focusUserId, centerTrigger]);
+
+  // Registration / Approval Gate
+  if (!currentUser) {
+    return (
+      <div dir="rtl" className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
+        <form
+          onSubmit={handleRegister}
+          className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-5 shadow-2xl"
+        >
+          <div className="text-center space-y-1">
+            <div className="text-4xl">🏡</div>
+            <h1 className="text-2xl font-bold">הבית שלנו — Family Hub</h1>
+            <p className="text-sm text-slate-400">
+              {users.length === 0
+                ? 'הרשמה ראשונה — תוגדר אוטומטית כמנהל הבית'
+                : 'הרשמה עם שם ותמונה — תמתין לאישור מנהל הבית'}
+            </p>
+          </div>
+
+          <div className="flex flex-col items-center gap-3">
+            <label className="relative cursor-pointer group">
+              <div className="w-24 h-24 rounded-full bg-slate-800 border-2 border-dashed border-slate-600 flex items-center justify-center overflow-hidden">
+                {regPhoto ? (
+                  <img src={regPhoto} alt="תמונת פרופיל" className="w-full h-full object-cover" />
+                ) : (
+                  <Camera className="w-8 h-8 text-slate-400" />
+                )}
+              </div>
+              <input type="file" accept="image/*" className="hidden" onChange={(e) => handlePhotoUpload(e, setRegPhoto)} />
+            </label>
+            <span className="text-xs text-slate-400">לחץ לבחירת תמונה</span>
+          </div>
+
+          <div>
+            <label className="block text-sm text-slate-300 mb-1">שם מלא</label>
+            <input
+              type="text"
+              required
+              value={regName}
+              onChange={(e) => setRegName(e.target.value)}
+              placeholder="לדוגמה: דניאל"
+              className="w-full rounded-xl bg-slate-800 border border-slate-700 px-4 py-3 text-white focus:outline-none focus:border-blue-500"
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 font-semibold transition"
+          >
+            הירשם לכניסה
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  if (currentUser.status !== 'approved') {
+    return (
+      <div dir="rtl" className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 text-center space-y-4">
+          <ShieldCheck className="w-12 h-12 text-amber-400 mx-auto" />
+          <h2 className="text-xl font-bold">הבקשה ממתינה לאישור</h2>
+          <p className="text-sm text-slate-400">
+            שלום {currentUser.name}, מנהל הבית צריך לאשר את החשבון שלך לפני הכניסה לאפליקציה.
+          </p>
+          <button
+            onClick={() => setCurrentUserId(null)}
+            className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm"
+          >
+            החלף משתמש
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const weatherMeta = weather ? weatherCodeToHebrew(weather.code) : { text: 'טוען...', icon: '🌤️' };
+  const activeSharingCount = Object.values(locations).filter(
+    (loc) => loc && Date.now() - loc.updatedAt < 60 * 60 * 1000
+  ).length;
+  const selectedTopic = topics.find((t) => t.id === selectedTopicId);
+
+  return (
+    <div dir="rtl" className="min-h-screen bg-slate-950 text-white pb-24">
+      <audio ref={audioPlayerRef} className="hidden" />
+
+      {/* Header */}
+      <header className="sticky top-0 z-30 bg-slate-900/90 backdrop-blur border-b border-slate-800 px-4 py-3 flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-full bg-slate-800 overflow-hidden flex items-center justify-center border border-slate-700">
+            {currentUser.photo ? (
+              <img src={currentUser.photo} alt={currentUser.name} className="w-full h-full object-cover" />
+            ) : (
+              <span className="font-bold text-sm">{currentUser.name.slice(0, 2)}</span>
+            )}
+          </div>
+          <div>
+            <div className="font-bold text-sm flex items-center gap-1.5">
+              {currentUser.name}
+              {currentUser.role === 'admin' && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">מנהל</span>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-400">הבית שלנו</div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setActiveTab('alerts')}
+            className="relative p-2 rounded-xl bg-slate-800 hover:bg-slate-700"
+            aria-label="התראות"
+          >
+            <Bell className="w-5 h-5" />
+            {notifications.filter((n) => !n.read).length > 0 && (
+              <span className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-rose-500" />
+            )}
+          </button>
+          <button
+            onClick={() => setCurrentUserId(null)}
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
+            aria-label="התנתק"
+          >
+            <LogOut className="w-5 h-5" />
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-3xl mx-auto p-4 space-y-4">
+        {/* HOME TAB */}
+        {activeTab === 'home' && !selectedTopic && (
+          <>
+            {/* Clock & Weather */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-center justify-between">
+                <div>
+                  <div className="text-xs text-slate-400 flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5" /> שעון ותאריך
+                  </div>
+                  <div className="text-3xl font-extrabold tracking-tight mt-1">
+                    {now.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  </div>
+                  <div className="text-xs text-slate-300 mt-1">
+                    {now.toLocaleDateString('he-IL', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+                  </div>
+                </div>
+                <div className="text-3xl">🕰️</div>
+              </div>
+
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-center justify-between">
+                <div>
+                  <div className="text-xs text-slate-400 flex items-center gap-1">
+                    <CloudSun className="w-3.5 h-3.5" /> {weather?.label || DEFAULT_CENTER.label}
+                  </div>
+                  <div className="text-3xl font-extrabold mt-1">
+                    {weatherLoading ? '...' : `${weather?.temp ?? '--'}°`}
+                  </div>
+                  <div className="text-xs text-slate-300 mt-1">
+                    {weatherMeta.text} · מקס {weather?.max ?? '--'}° / מינ {weather?.min ?? '--'}°
+                  </div>
+                </div>
+                <div className="flex flex-col items-end gap-1">
+                  <span className="text-3xl">{weatherMeta.icon}</span>
+                  <div className="flex gap-1">
+                    <button
+                      onClick={() => fetchWeather()}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700"
+                      title="רענן מזג אוויר"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={detectWeatherLocation}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700"
+                      title="זהה מיקום"
+                    >
+                      <Crosshair className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Quick Walkie-Talkie & Map Banners */}
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                onClick={() => setActiveTab('walkie')}
+                className="bg-gradient-to-br from-rose-600/30 to-orange-600/20 border border-rose-500/40 rounded-2xl p-3.5 text-right flex items-center justify-between"
+              >
+                <div>
+                  <div className="font-bold text-sm">ווקי-טוקי חי</div>
+                  <div className="text-xs text-slate-300">לחץ ודבר למשפחה</div>
+                </div>
+                <Radio className="w-6 h-6 text-rose-400" />
+              </button>
+
+              <button
+                onClick={() => setActiveTab('map')}
+                className="bg-gradient-to-br from-emerald-600/30 to-teal-600/20 border border-emerald-500/40 rounded-2xl p-3.5 text-right flex items-center justify-between"
+              >
+                <div>
+                  <div className="font-bold text-sm">מפת המשפחה</div>
+                  <div className="text-xs text-slate-300">{activeSharingCount} משתפים מיקום</div>
+                </div>
+                <MapPin className="w-6 h-6 text-emerald-400" />
+              </button>
+            </div>
+
+            {/* Topics Grid */}
+            <div className="flex items-center justify-between pt-1">
+              <h2 className="font-bold text-lg">נושאי הבית</h2>
+              <button
+                onClick={openAddTopic}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm font-semibold"
+              >
+                <Plus className="w-4 h-4" /> ריבוע חדש
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {topics.map((topic) => {
+                const count = tasks.filter((t) => t.topicId === topic.id && !t.done).length;
+                return (
+                  <div
+                    key={topic.id}
+                    onClick={() => setSelectedTopicId(topic.id)}
+                    className={`cursor-pointer rounded-2xl p-4 bg-gradient-to-br ${topic.color} shadow-lg flex flex-col justify-between min-h-[124px] relative group`}
+                  >
+                    <div className="flex items-start justify-between">
+                      <span className="text-3xl">{topic.emoji}</span>
+                      <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          onClick={() => openEditTopic(topic)}
+                          className="p-1.5 rounded-lg bg-black/25 hover:bg-black/40"
+                          aria-label="ערוך"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => deleteTopic(topic.id)}
+                          className="p-1.5 rounded-lg bg-black/25 hover:bg-black/40"
+                          aria-label="מחק"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="mt-3">
+                      <div className="font-bold text-base">{topic.title}</div>
+                      <div className="text-xs text-white/80">{count} משימות פתוחות</div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {/* SELECTED TOPIC TASKS */}
+        {activeTab === 'home' && selectedTopic && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <button
+                onClick={() => setSelectedTopicId(null)}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm"
+              >
+                ← חזרה לדף הבית
+              </button>
+              <h2 className="font-bold text-lg">
+                {selectedTopic.emoji} {selectedTopic.title}
+              </h2>
+            </div>
+
+            <form onSubmit={addTask} className="bg-slate-900 border border-slate-800 rounded-2xl p-3 flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={newTaskTitle}
+                onChange={(e) => setNewTaskTitle(e.target.value)}
+                placeholder="הוסף משימה חדשה..."
+                className="flex-1 rounded-xl bg-slate-800 px-3 py-2 text-sm focus:outline-none"
+              />
+              <select
+                value={newTaskAssignee}
+                onChange={(e) => setNewTaskAssignee(e.target.value)}
+                className="rounded-xl bg-slate-800 px-3 py-2 text-sm"
+              >
+                <option value="">כולם</option>
+                {approvedUsers.map((u) => (
+                  <option key={u.id} value={u.name}>
+                    {u.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={newTaskPriority}
+                onChange={(e) => setNewTaskPriority(e.target.value)}
+                className="rounded-xl bg-slate-800 px-3 py-2 text-sm"
+              >
+                <option value="רגיל">רגיל</option>
+                <option value="דחוף">דחוף</option>
+              </select>
+              <button type="submit" className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm font-semibold">
+                הוסף
+              </button>
+            </form>
+
+            <div className="space-y-2">
+              {tasks
+                .filter((t) => t.topicId === selectedTopic.id)
+                .map((task) => (
+                  <div
+                    key={task.id}
+                    className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-3"
+                  >
+                    <button onClick={() => toggleTask(task.id)} className="flex items-center gap-3 text-right flex-1">
+                      <div
+                        className={`w-6 h-6 rounded-lg border flex items-center justify-center ${
+                          task.done ? 'bg-emerald-500 border-emerald-500 text-slate-950' : 'border-slate-600'
+                        }`}
+                      >
+                        {task.done && <Check className="w-4 h-4" />}
+                      </div>
+                      <div>
+                        <div className={`font-medium ${task.done ? 'line-through text-slate-500' : ''}`}>
+                          {task.title}
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          אחראי: {task.assignee} · עדיפות: {task.priority}
+                        </div>
+                      </div>
+                    </button>
+                    <button onClick={() => deleteTask(task.id)} className="p-2 text-slate-400 hover:text-rose-400">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+
+        {/* CHAT TAB */}
+        {activeTab === 'chat' && (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
+            <h2 className="font-bold text-lg">צ'אט משפחתי וקבצים</h2>
+            <div className="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
+              {messages.map((m) => {
+                const mine = m.senderId === currentUser.id;
+                return (
+                  <div key={m.id} className={`flex flex-col ${mine ? 'items-start' : 'items-end'}`}>
+                    <div className={`max-w-[82%] rounded-2xl p-3 ${mine ? 'bg-blue-600' : 'bg-slate-800'}`}>
+                      <div className="text-[11px] opacity-75 mb-1">
+                        {m.senderName} · {m.time}
+                      </div>
+                      {m.text && <div className="text-sm whitespace-pre-wrap">{m.text}</div>}
+                      {m.attachment && (
+                        <div className="mt-2">
+                          {m.attachment.type.startsWith('image/') && (
+                            <img src={m.attachment.dataUrl} alt={m.attachment.name} className="rounded-xl max-h-60" />
+                          )}
+                          {m.attachment.type.startsWith('video/') && (
+                            <video src={m.attachment.dataUrl} controls className="rounded-xl max-h-60" />
+                          )}
+                          {!m.attachment.type.startsWith('image/') && !m.attachment.type.startsWith('video/') && (
+                            <a
+                              href={m.attachment.dataUrl}
+                              download={m.attachment.name}
+                              className="inline-block text-xs underline bg-black/20 px-3 py-2 rounded-lg"
+                            >
+                              📎 {m.attachment.name}
+                            </a>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {chatAttachment && (
+              <div className="flex items-center justify-between bg-slate-800 px-3 py-2 rounded-xl text-xs">
+                <span>קובץ מצורף: {chatAttachment.name}</span>
+                <button onClick={() => setChatAttachment(null)}>
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            <form onSubmit={sendMessage} className="flex items-center gap-2">
+              <label className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 cursor-pointer">
+                <Paperclip className="w-5 h-5" />
+                <input type="file" className="hidden" onChange={handleChatAttachment} />
+              </label>
+              <input
+                type="text"
+                value={chatText}
+                onChange={(e) => setChatText(e.target.value)}
+                placeholder="כתוב הודעה למשפחה..."
+                className="flex-1 rounded-xl bg-slate-800 px-4 py-2.5 text-sm focus:outline-none"
+              />
+              <button type="submit" className="p-2.5 rounded-xl bg-blue-600 hover:bg-blue-500">
+                <Send className="w-5 h-5" />
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* WALKIE-TALKIE TAB */}
+        {activeTab === 'walkie' && (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-5 text-center">
+            <div className="flex items-center justify-between text-right">
+              <div>
+                <h2 className="font-bold text-lg">ווקי-טוקי משפחתי</h2>
+                <p className="text-xs text-slate-400">לחץ והחזק כדי לשדר קול בזמן אמת</p>
+              </div>
+              <button
+                onClick={() => setAutoPlayVoice((v) => !v)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 text-xs"
+              >
+                {autoPlayVoice ? <Volume2 className="w-4 h-4 text-emerald-400" /> : <VolumeX className="w-4 h-4" />}
+                {autoPlayVoice ? 'השמעה אוטומטית פעילה' : 'השמעה כבויה'}
+              </button>
+            </div>
+
+            {!audioUnlocked && (
+              <button
+                onClick={unlockAudioForSafari}
+                className="w-full py-2.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-200 text-sm"
+              >
+                אפשר שמע באייפון (Safari)
+              </button>
+            )}
+
+            <div className="flex flex-col items-center gap-3 py-3">
+              <button
+                onPointerDown={startRecording}
+                onPointerUp={stopRecording}
+                onPointerLeave={stopRecording}
+                className={`w-36 h-36 rounded-full flex flex-col items-center justify-center gap-2 transition select-none touch-none ${
+                  isRecording
+                    ? 'bg-rose-600 scale-105 shadow-[0_0_40px_rgba(225,29,72,0.6)]'
+                    : 'bg-slate-800 hover:bg-slate-700 border-2 border-rose-500/50'
+                }`}
+              >
+                <Mic className="w-10 h-10" />
+                <span className="text-sm font-bold">{isRecording ? `משדר ${recordSeconds}s` : 'לחץ ודבר'}</span>
+              </button>
+            </div>
+
+            <div className="space-y-2 text-right">
+              <div className="text-xs text-slate-400 font-semibold">שידורים אחרונים</div>
+              {voiceNotes.map((vn) => (
+                <div key={vn.id} className="bg-slate-800 rounded-xl p-3 flex items-center justify-between gap-3">
+                  <div className="text-xs">
+                    <span className="font-bold">{vn.senderName}</span> · {vn.time} ({vn.duration}s)
+                  </div>
+                  <audio src={vn.audioDataUrl} controls className="h-8 max-w-[200px]" />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* MAP TAB */}
+        {activeTab === 'map' && (
+          <div className="space-y-4">
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={sharingLocation}
+                    onChange={(e) => setSharingLocation(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-500"
+                  />
+                  <span className="font-semibold text-sm">שיתוף המיקום שלי בזמן אמת</span>
+                </label>
+
+                <div className="flex items-center gap-2">
+                  <select
+                    value={locationStatus}
+                    onChange={(e) => setLocationStatus(e.target.value)}
+                    className="rounded-xl bg-slate-800 px-3 py-1.5 text-xs"
+                  >
+                    <option value="בבית">בבית</option>
+                    <option value="בעבודה">בעבודה</option>
+                    <option value="בדרך">בדרך</option>
+                    <option value="בקניות">בקניות</option>
+                  </select>
+                  <button
+                    onClick={updateLocationNow}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold"
+                  >
+                    עדכן עכשיו
+                  </button>
+                </div>
+              </div>
+
+              <div className="relative rounded-2xl overflow-hidden border border-slate-800">
+                <div ref={mapContainerRef} className="h-[360px] w-full bg-slate-950" />
+                <button
+                  onClick={() => {
+                    setFocusUserId(null);
+                    userMovedMapRef.current = false;
+                    setCenterTrigger((c) => c + 1);
+                  }}
+                  className="absolute top-3 left-3 z-[400] px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700 text-xs font-semibold shadow"
+                >
+                  מרכז את כולם
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {approvedUsers.map((u) => {
+                const loc = locations[u.id];
+                const isFresh = loc && Date.now() - loc.updatedAt < 5 * 60 * 1000;
+                return (
+                  <div
+                    key={u.id}
+                    className="bg-slate-900 border border-slate-800 rounded-2xl p-3 flex items-center justify-between gap-2"
+                  >
+                    <button
+                      onClick={() => setFocusUserId(u.id)}
+                      className="flex items-center gap-3 text-right flex-1"
+                    >
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full ${
+                          loc ? (isFresh ? 'bg-emerald-400' : 'bg-amber-400') : 'bg-slate-600'
+                        }`}
+                      />
+                      <div>
+                        <div className="font-semibold text-sm">{u.name}</div>
+                        <div className="text-xs text-slate-400">
+                          {loc ? `${loc.status || 'פעיל'} · עודכן ${new Date(loc.updatedAt).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}` : 'לא משתף מיקום'}
+                        </div>
+                      </div>
+                    </button>
+                    {loc && (
+                      <div className="flex gap-1.5">
+                        <a
+                          href={`https://waze.com/ul?ll=${loc.lat},${loc.lng}&navigate=yes`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2.5 py-1.5 rounded-xl bg-sky-600/20 text-sky-300 text-xs flex items-center gap-1"
+                        >
+                          <Navigation className="w-3.5 h-3.5" /> Waze
+                        </a>
+                        <a
+                          href={`https://www.google.com/maps/search/?api=1&query=${loc.lat},${loc.lng}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2.5 py-1.5 rounded-xl bg-emerald-600/20 text-emerald-300 text-xs"
+                        >
+                          Maps
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* USERS & ADMIN APPROVAL TAB */}
+        {activeTab === 'users' && (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
+            <h2 className="font-bold text-lg">חברי הבית ואישור משתמשים</h2>
+
+            {currentUser.role === 'admin' && pendingUsers.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-amber-300">ממתינים לאישור ({pendingUsers.length})</div>
+                {pendingUsers.map((u) => (
+                  <div key={u.id} className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-full bg-slate-800 overflow-hidden flex items-center justify-center">
+                        {u.photo ? <img src={u.photo} alt={u.name} className="w-full h-full object-cover" /> : u.name.slice(0, 2)}
+                      </div>
+                      <span className="font-semibold text-sm">{u.name}</span>
+                    </div>
+                    <div className="flex gap-2">
+                      <button onClick={() => approveUser(u.id)} className="px-3 py-1 rounded-lg bg-emerald-600 text-xs font-semibold">
+                        אשר
+                      </button>
+                      <button onClick={() => rejectUser(u.id)} className="px-3 py-1 rounded-lg bg-rose-600 text-xs font-semibold">
+                        דחה
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              {approvedUsers.map((u) => (
+                <div key={u.id} className="bg-slate-800/70 rounded-xl p-3 flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-full bg-slate-700 overflow-hidden flex items-center justify-center">
+                      {u.photo ? <img src={u.photo} alt={u.name} className="w-full h-full object-cover" /> : u.name.slice(0, 2)}
+                    </div>
+                    <div>
+                      <div className="font-semibold text-sm">{u.name}</div>
+                      <div className="text-xs text-slate-400">{u.role === 'admin' ? 'מנהל הבית' : 'חבר בית'}</div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* ALERTS TAB */}
+        {activeTab === 'alerts' && (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-lg">התראות ועדכונים</h2>
+              <button
+                onClick={() => setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))}
+                className="text-xs text-blue-400"
+              >
+                סמן הכל כנקרא
+              </button>
+            </div>
+            {notifications.length === 0 ? (
+              <div className="text-sm text-slate-400">אין התראות חדשות.</div>
+            ) : (
+              notifications.map((n) => (
+                <div key={n.id} className={`rounded-xl p-3 text-sm ${n.read ? 'bg-slate-800/50 text-slate-400' : 'bg-slate-800 text-white'}`}>
+                  <div>{n.text}</div>
+                  <div className="text-[11px] text-slate-500 mt-1">{n.time}</div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Topic Modal */}
+      {topicModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <form onSubmit={saveTopic} className="w-full max-w-sm bg-slate-900 border border-slate-700 rounded-2xl p-5 space-y-4">
+            <h3 className="font-bold text-lg">{editingTopicId ? 'עריכת ריבוע נושא' : 'ריבוע נושא חדש'}</h3>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={topicEmoji}
+                onChange={(e) => setTopicEmoji(e.target.value)}
+                className="w-16 text-center rounded-xl bg-slate-800 px-2 py-2.5 text-xl"
+              />
+              <input
+                type="text"
+                required
+                value={topicTitle}
+                onChange={(e) => setTopicTitle(e.target.value)}
+                placeholder="שם הנושא..."
+                className="flex-1 rounded-xl bg-slate-800 px-3 py-2.5 text-sm"
+              />
+            </div>
+            <div className="flex gap-2 justify-end">
+              <button type="button" onClick={() => setTopicModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-sm">
+                ביטול
+              </button>
+              <button type="submit" className="px-4 py-2 rounded-xl bg-blue-600 text-sm font-semibold">
+                שמור
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Bottom Navigation */}
+      <nav className="fixed bottom-0 inset-x-0 z-30 bg-slate-900/95 backdrop-blur border-t border-slate-800 px-2 py-1.5">
+        <div className="max-w-3xl mx-auto grid grid-cols-5 gap-1">
+          {[
+            { id: 'home', label: 'בית', icon: Home },
+            { id: 'chat', label: "צ'אט", icon: MessageCircle },
+            { id: 'walkie', label: 'ווקי-טוקי', icon: Radio },
+            { id: 'map', label: 'מפה', icon: MapPin },
+            { id: 'users', label: 'משפחה', icon: Users },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  if (tab.id === 'home') setSelectedTopicId(null);
+                }}
+                className={`flex flex-col items-center py-1.5 rounded-xl text-[11px] font-medium ${
+                  active ? 'bg-blue-600/20 text-blue-400' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Icon className="w-5 h-5 mb-0.5" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}
