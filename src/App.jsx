@@ -416,30 +416,44 @@ export default function App() {
 
   const handleRegister = async (e) => {
     e.preventDefault();
-    if (!regName.trim()) return;
+    const cleanName = regName.trim();
+    if (!cleanName) return;
+
     const isFirstUser = users.length === 0;
     const id = `u_${Date.now()}`;
+    const safePhoto = regPhoto && regPhoto.length > 350_000 ? '' : regPhoto || '';
+    if (regPhoto && !safePhoto) {
+      setSyncError('התמונה גדולה מדי לשמירה — נרשמת ללא תמונה, אפשר לעדכן אחר כך.');
+    }
+
     const newUser = {
       id,
-      name: regName.trim(),
-      photo: regPhoto || '',
+      name: cleanName,
+      photo: safePhoto,
       role: isFirstUser ? 'admin' : 'member',
       status: isFirstUser ? 'approved' : 'pending',
       createdAt: Date.now(),
     };
-    if (db) {
-      await setDoc(doc(db, 'families', FAMILY_DOC_ID, 'users', id), newUser);
-      if (isFirstUser && topics.length > 0) {
-        for (const t of topics) {
-          await setDoc(doc(db, 'families', FAMILY_DOC_ID, 'topics', t.id), t).catch(() => {});
-        }
-      }
-    } else {
-      setUsers((prev) => [...prev, newUser]);
-    }
+
+    setUsers((prev) => (prev.some((u) => u.id === id) ? prev : [...prev, newUser]));
     setCurrentUserId(id);
     setRegName('');
     setRegPhoto('');
+
+    if (db) {
+      try {
+        await setDoc(doc(db, 'families', FAMILY_DOC_ID, 'users', id), newUser);
+        if (isFirstUser && topics.length > 0) {
+          for (const t of topics) {
+            await setDoc(doc(db, 'families', FAMILY_DOC_ID, 'topics', t.id), t).catch(() => {});
+          }
+        }
+        setSyncError('');
+      } catch (err) {
+        setSyncError(err?.message || 'שגיאת שמירה ב-Firestore (נכנסת במצב מקומי)');
+      }
+    }
+
     if (!isFirstUser) {
       pushNotification(`בקשת הצטרפות חדשה: ${newUser.name}`);
     }
