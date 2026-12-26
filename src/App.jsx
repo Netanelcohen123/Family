@@ -33,21 +33,15 @@ import {
   PanelLeftOpen,
 } from 'lucide-react';
 import {
-  clearFirebaseConfig,
-  getSavedFirebaseConfig,
-  getSyncedDb,
-  saveFirebaseConfig,
-} from './firebase';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  onSnapshot,
-  orderBy,
-  query,
-  setDoc,
-  updateDoc,
-} from 'firebase/firestore';
+  clearSupabaseConfig,
+  deleteFamilyDoc,
+  FAMILY_ID,
+  getSavedSupabaseConfig,
+  listAllFamilyDocs,
+  saveSupabaseConfig,
+  subscribeFamilyRealtime,
+  upsertFamilyDoc,
+} from './supabaseSync';
 
 const DEFAULT_TOPICS = [
   { id: 'tasks', title: 'משימות בית', color: 'from-blue-600 to-indigo-700', emoji: '🧹' },
@@ -59,7 +53,6 @@ const DEFAULT_TOPICS = [
 ];
 
 const DEFAULT_CENTER = { lat: 32.8275, lng: 35.0858, label: 'קריית ביאליק' };
-const FAMILY_DOC_ID = 'main_family';
 
 const STORAGE_KEYS = {
   users: 'family_hub_users_v1',
@@ -137,19 +130,15 @@ export default function App() {
   const [notifications, setNotifications] = useState(() => loadJson(STORAGE_KEYS.notifications, []));
   const [locations, setLocations] = useState(() => loadJson(STORAGE_KEYS.locations, {}));
 
-  // Sync / Firebase state
+  // Sync / Supabase state
   const [syncVersion, setSyncVersion] = useState(0);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncConnected, setSyncConnected] = useState(false);
   const [cfgInput, setCfgInput] = useState(() => {
-    const { config } = getSavedFirebaseConfig();
+    const { config } = getSavedSupabaseConfig();
     return {
-      apiKey: config?.apiKey || '',
-      authDomain: config?.authDomain || '',
-      projectId: config?.projectId || '',
-      storageBucket: config?.storageBucket || '',
-      messagingSenderId: config?.messagingSenderId || '',
-      appId: config?.appId || '',
+      url: config?.url || '',
+      anonKey: config?.anonKey || '',
     };
   });
   const [syncError, setSyncError] = useState('');
@@ -214,8 +203,8 @@ export default function App() {
   const markersLayerRef = useRef(null);
   const userMovedMapRef = useRef(false);
 
-  const db = useMemo(() => getSyncedDb(), [syncVersion]);
-  const hasConfig = Boolean(db);
+  const supabaseCfg = useMemo(() => getSavedSupabaseConfig().config, [syncVersion]);
+  const hasConfig = Boolean(supabaseCfg?.url && supabaseCfg?.anonKey);
   const isOnlineSynced = hasConfig && syncConnected && !syncError;
 
   // Local cache persistence
@@ -265,58 +254,90 @@ export default function App() {
     saveJson(STORAGE_KEYS.installDismissed, true);
   };
 
-  // Firestore real-time subscriptions
+  // Supabase real-time sync (REST + Realtime WS + polling fallback)
   useEffect(() => {
-    if (!db) {
+    if (!hasConfig || !supabaseCfg) {
       setSyncConnected(false);
       return;
     }
-    setSyncError('');
-    setSyncConnected(false);
 
-    const unsubs = [
-      onSnapshot(
-        collection(db, 'families', FAMILY_DOC_ID, 'users'),
-        (snap) => {
-          setUsers(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-          setSyncConnected(true);
-          setSyncError('');
-        },
-        (err) => {
-          setSyncConnected(false);
-          setSyncError(err.message || 'שגיאת חיבור ל-Firestore');
+    let cancelled = false;
+    setSyncError('');
+
+    const pullAll = async () => {
+      try {
+        const rows = await listAllFamilyDocs(supabaseCfg, FAMILY_ID);
+        if (cancelled) return;
+
+        const nextUsers = [];
+        const nextTopics = [];
+        const nextTasks = [];
+        const nextMessages = [];
+        const nextVoice = [];
+        const nextAlerts = [];
+        const nextLocations = {};
+
+        for (const r of rows || []) {
+          const payload = r?.payload && typeof r.payload === 'object' ? r.payload : {};
+          const item = { id: r.id, ...payload };
+          switch (r.collection) {
+            case 'users':
+              nextUsers.push(item);
+              break;
+            case 'topics':
+              nextTopics.push(item);
+              break;
+            case 'tasks':
+              nextTasks.push(item);
+              break;
+            case 'messages':
+              nextMessages.push(item);
+              break;
+            case 'voiceNotes':
+              nextVoice.push(item);
+              break;
+            case 'notifications':
+              nextAlerts.push(item);
+              break;
+            case 'locations':
+              nextLocations[payload.userId || r.id] = payload;
+              break;
+            default:
+              break;
+          }
         }
-      ),
-      onSnapshot(collection(db, 'families', FAMILY_DOC_ID, 'topics'), (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        if (list.length > 0) setTopics(list);
-      }),
-      onSnapshot(
-        query(collection(db, 'families', FAMILY_DOC_ID, 'tasks'), orderBy('createdAt', 'desc')),
-        (snap) => setTasks(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
-      ),
-      onSnapshot(
-        query(collection(db, 'families', FAMILY_DOC_ID, 'messages'), orderBy('createdAt', 'asc')),
-        (snap) => setMessages(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
-      ),
-      onSnapshot(
-        query(collection(db, 'families', FAMILY_DOC_ID, 'voiceNotes'), orderBy('createdAt', 'desc')),
-        (snap) => setVoiceNotes(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
-      ),
-      onSnapshot(
-        query(collection(db, 'families', FAMILY_DOC_ID, 'notifications'), orderBy('createdAt', 'desc')),
-        (snap) => setNotifications(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
-      ),
-      onSnapshot(collection(db, 'families', FAMILY_DOC_ID, 'locations'), (snap) => {
-        const map = {};
-        snap.docs.forEach((d) => {
-          map[d.id] = d.data();
-        });
-        setLocations(map);
-      }),
-    ];
-    return () => unsubs.forEach((u) => u());
-  }, [db]);
+
+        nextTasks.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        nextMessages.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        nextVoice.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        nextAlerts.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+        setUsers(nextUsers);
+        if (nextTopics.length > 0) setTopics(nextTopics);
+        setTasks(nextTasks);
+        setMessages(nextMessages);
+        setVoiceNotes(nextVoice);
+        setNotifications(nextAlerts);
+        setLocations(nextLocations);
+        setSyncConnected(true);
+        setSyncError('');
+      } catch (err) {
+        if (cancelled) return;
+        setSyncConnected(false);
+        setSyncError(err?.message || 'שגיאת חיבור ל-Supabase');
+      }
+    };
+
+    pullAll();
+    const unsubWs = subscribeFamilyRealtime(supabaseCfg, pullAll, FAMILY_ID);
+    const pollId = setInterval(pullAll, 6000);
+
+    return () => {
+      cancelled = true;
+      unsubWs?.();
+      clearInterval(pollId);
+    };
+  }, [hasConfig, supabaseCfg]);
 
   const currentUser = useMemo(
     () => users.find((u) => u.id === currentUserId) || null,
@@ -398,10 +419,9 @@ export default function App() {
       createdAt: Date.now(),
       read: false,
     };
-    if (db) {
-      await setDoc(doc(db, 'families', FAMILY_DOC_ID, 'notifications', id), entry).catch(() => {});
-    } else {
-      setNotifications((prev) => [entry, ...prev].slice(0, 40));
+    setNotifications((prev) => [entry, ...prev].slice(0, 40));
+    if (hasConfig && supabaseCfg) {
+      await upsertFamilyDoc(supabaseCfg, 'notifications', id, entry, FAMILY_ID).catch(() => {});
     }
   };
 
@@ -440,17 +460,18 @@ export default function App() {
     setRegName('');
     setRegPhoto('');
 
-    if (db) {
+    if (hasConfig && supabaseCfg) {
       try {
-        await setDoc(doc(db, 'families', FAMILY_DOC_ID, 'users', id), newUser);
+        await upsertFamilyDoc(supabaseCfg, 'users', id, newUser, FAMILY_ID);
         if (isFirstUser && topics.length > 0) {
           for (const t of topics) {
-            await setDoc(doc(db, 'families', FAMILY_DOC_ID, 'topics', t.id), t).catch(() => {});
+            await upsertFamilyDoc(supabaseCfg, 'topics', t.id, t, FAMILY_ID).catch(() => {});
           }
         }
         setSyncError('');
+        setSyncConnected(true);
       } catch (err) {
-        setSyncError(err?.message || 'שגיאת שמירה ב-Firestore (נכנסת במצב מקומי)');
+        setSyncError(err?.message || 'שגיאת שמירה ב-Supabase (נכנסת במצב מקומי)');
       }
     }
 
@@ -461,19 +482,18 @@ export default function App() {
 
   const approveUser = async (userId) => {
     const target = users.find((u) => u.id === userId);
-    if (db) {
-      await updateDoc(doc(db, 'families', FAMILY_DOC_ID, 'users', userId), { status: 'approved' });
-    } else {
-      setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, status: 'approved' } : u)));
+    const updated = { ...target, status: 'approved' };
+    setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, status: 'approved' } : u)));
+    if (hasConfig && supabaseCfg && target) {
+      await upsertFamilyDoc(supabaseCfg, 'users', userId, updated, FAMILY_ID).catch(() => {});
     }
     if (target) pushNotification(`${target.name} אושר/ה כחבר/ת בית`);
   };
 
   const rejectUser = async (userId) => {
-    if (db) {
-      await deleteDoc(doc(db, 'families', FAMILY_DOC_ID, 'users', userId));
-    } else {
-      setUsers((prev) => prev.filter((u) => u.id !== userId));
+    setUsers((prev) => prev.filter((u) => u.id !== userId));
+    if (hasConfig && supabaseCfg) {
+      await deleteFamilyDoc(supabaseCfg, userId).catch(() => {});
     }
   };
 
@@ -497,10 +517,11 @@ export default function App() {
     if (!topicTitle.trim()) return;
     if (editingTopicId) {
       const updated = { title: topicTitle.trim(), emoji: topicEmoji };
-      if (db) {
-        await updateDoc(doc(db, 'families', FAMILY_DOC_ID, 'topics', editingTopicId), updated);
-      } else {
-        setTopics((prev) => prev.map((t) => (t.id === editingTopicId ? { ...t, ...updated } : t)));
+      const existing = topics.find((t) => t.id === editingTopicId) || { id: editingTopicId };
+      const merged = { ...existing, ...updated };
+      setTopics((prev) => prev.map((t) => (t.id === editingTopicId ? merged : t)));
+      if (hasConfig && supabaseCfg) {
+        await upsertFamilyDoc(supabaseCfg, 'topics', editingTopicId, merged, FAMILY_ID).catch(() => {});
       }
     } else {
       const id = `t_${Date.now()}`;
@@ -510,20 +531,18 @@ export default function App() {
         emoji: topicEmoji || '📌',
         color: 'from-slate-700 to-slate-800',
       };
-      if (db) {
-        await setDoc(doc(db, 'families', FAMILY_DOC_ID, 'topics', id), nextTopic);
-      } else {
-        setTopics((prev) => [...prev, nextTopic]);
+      setTopics((prev) => [...prev, nextTopic]);
+      if (hasConfig && supabaseCfg) {
+        await upsertFamilyDoc(supabaseCfg, 'topics', id, nextTopic, FAMILY_ID).catch(() => {});
       }
     }
     setTopicModalOpen(false);
   };
 
   const deleteTopic = async (id) => {
-    if (db) {
-      await deleteDoc(doc(db, 'families', FAMILY_DOC_ID, 'topics', id));
-    } else {
-      setTopics((prev) => prev.filter((t) => t.id !== id));
+    setTopics((prev) => prev.filter((t) => t.id !== id));
+    if (hasConfig && supabaseCfg) {
+      await deleteFamilyDoc(supabaseCfg, id).catch(() => {});
     }
     if (selectedTopicId === id) setSelectedTopicId(null);
   };
@@ -543,28 +562,26 @@ export default function App() {
       createdBy: currentUser?.name || '',
       createdAt: Date.now(),
     };
-    if (db) {
-      await setDoc(doc(db, 'families', FAMILY_DOC_ID, 'tasks', id), task);
-    } else {
-      setTasks((prev) => [task, ...prev]);
+    setTasks((prev) => [task, ...prev]);
+    if (hasConfig && supabaseCfg) {
+      await upsertFamilyDoc(supabaseCfg, 'tasks', id, task, FAMILY_ID).catch(() => {});
     }
     setNewTaskTitle('');
     pushNotification(`משימה חדשה: ${task.title}`);
   };
 
   const toggleTask = async (task) => {
-    if (db) {
-      await updateDoc(doc(db, 'families', FAMILY_DOC_ID, 'tasks', task.id), { done: !task.done });
-    } else {
-      setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, done: !t.done } : t)));
+    const updatedTask = { ...task, done: !task.done };
+    setTasks((prev) => prev.map((t) => (t.id === task.id ? updatedTask : t)));
+    if (hasConfig && supabaseCfg) {
+      await upsertFamilyDoc(supabaseCfg, 'tasks', task.id, updatedTask, FAMILY_ID).catch(() => {});
     }
   };
 
   const deleteTask = async (id) => {
-    if (db) {
-      await deleteDoc(doc(db, 'families', FAMILY_DOC_ID, 'tasks', id));
-    } else {
-      setTasks((prev) => prev.filter((t) => t.id !== id));
+    setTasks((prev) => prev.filter((t) => t.id !== id));
+    if (hasConfig && supabaseCfg) {
+      await deleteFamilyDoc(supabaseCfg, id).catch(() => {});
     }
   };
 
@@ -598,10 +615,9 @@ export default function App() {
       createdAt: Date.now(),
       time: new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }),
     };
-    if (db) {
-      await setDoc(doc(db, 'families', FAMILY_DOC_ID, 'messages', id), msg);
-    } else {
-      setMessages((prev) => [...prev, msg]);
+    setMessages((prev) => [...prev, msg]);
+    if (hasConfig && supabaseCfg) {
+      await upsertFamilyDoc(supabaseCfg, 'messages', id, msg, FAMILY_ID).catch(() => {});
     }
     setChatText('');
     setChatAttachment(null);
@@ -652,10 +668,9 @@ export default function App() {
             time: new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }),
           };
           lastPlayedIdRef.current = note.id;
-          if (db) {
-            await setDoc(doc(db, 'families', FAMILY_DOC_ID, 'voiceNotes', id), note).catch(() => {});
-          } else {
-            setVoiceNotes((prev) => [note, ...prev].slice(0, 30));
+          setVoiceNotes((prev) => [note, ...prev].slice(0, 30));
+          if (hasConfig && supabaseCfg) {
+            await upsertFamilyDoc(supabaseCfg, 'voiceNotes', id, note, FAMILY_ID).catch(() => {});
           }
           pushNotification(`שידור ווקי-טוקי מ-${currentUser.name}`);
         };
@@ -711,10 +726,15 @@ export default function App() {
       status: locationStatus,
       updatedAt: nowTs,
     };
-    if (db) {
-      await setDoc(doc(db, 'families', FAMILY_DOC_ID, 'locations', currentUser.id), locPayload).catch(() => {});
-    } else {
-      setLocations((prevMap) => ({ ...prevMap, [currentUser.id]: locPayload }));
+    setLocations((prevMap) => ({ ...prevMap, [currentUser.id]: locPayload }));
+    if (hasConfig && supabaseCfg) {
+      await upsertFamilyDoc(
+        supabaseCfg,
+        'locations',
+        `loc_${currentUser.id}`,
+        { ...locPayload, userId: currentUser.id },
+        FAMILY_ID
+      ).catch(() => {});
     }
   };
 
@@ -838,19 +858,19 @@ export default function App() {
     };
   }, [activeTab, approvedUsers, locations, focusUserId, centerTrigger]);
 
-  const handleSaveFirebaseConfig = (e) => {
+  const handleSaveSupabaseConfig = (e) => {
     e.preventDefault();
-    if (!cfgInput.apiKey.trim() || !cfgInput.projectId.trim()) {
-      setSyncError('יש להזין לפחות apiKey ו-projectId.');
+    if (!cfgInput.url.trim() || !cfgInput.anonKey.trim()) {
+      setSyncError('יש להזין URL ו-Anon Key של Supabase.');
       return;
     }
-    saveFirebaseConfig(cfgInput);
+    saveSupabaseConfig(cfgInput);
     setSyncVersion((v) => v + 1);
     setSyncModalOpen(false);
   };
 
-  const handleDisconnectFirebase = () => {
-    clearFirebaseConfig();
+  const handleDisconnectSupabase = () => {
+    clearSupabaseConfig();
     setSyncConnected(false);
     setSyncVersion((v) => v + 1);
     setSyncModalOpen(false);
@@ -914,26 +934,22 @@ export default function App() {
     return (
       <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
         <form
-          onSubmit={handleSaveFirebaseConfig}
+          onSubmit={handleSaveSupabaseConfig}
           className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-3xl p-5 space-y-3 text-right"
         >
           <div className="flex items-center justify-between">
-            <h3 className="font-bold text-lg">הגדרת סנכרון Firebase</h3>
+            <h3 className="font-bold text-lg">הגדרת סנכרון Supabase</h3>
             <button type="button" onClick={() => setSyncModalOpen(false)} className="p-1 text-slate-400">
               <X className="w-5 h-5" />
             </button>
           </div>
           <p className="text-xs text-slate-400">
-            הדבק את פרטי הפרויקט מ-Firebase Console כדי שכל בני הבית יראו משימות, צ'אט, ווקי-טוקי ומפה אונליין.
+            הזן את כתובת ה-Supabase וה-Anon Key כדי שכל בני הבית יסונכרנו מול טבלת family_docs.
           </p>
           {syncError && <div className="text-xs text-rose-400">{syncError}</div>}
           {[
-            ['apiKey', 'API Key'],
-            ['authDomain', 'Auth Domain'],
-            ['projectId', 'Project ID'],
-            ['storageBucket', 'Storage Bucket'],
-            ['messagingSenderId', 'Messaging Sender ID'],
-            ['appId', 'App ID'],
+            ['url', 'Supabase URL (https://...)'],
+            ['anonKey', 'Supabase Anon / Publishable Key'],
           ].map(([key, label]) => (
             <input
               key={key}
@@ -948,7 +964,7 @@ export default function App() {
             {hasConfig ? (
               <button
                 type="button"
-                onClick={handleDisconnectFirebase}
+                onClick={handleDisconnectSupabase}
                 className="px-3 py-2 rounded-xl bg-rose-600/20 text-rose-300 text-xs"
               >
                 נתק סנכרון
@@ -1040,10 +1056,10 @@ export default function App() {
               <CloudOff className="w-3.5 h-3.5 text-amber-400" />
             )}
             {isOnlineSynced
-              ? 'אונליין — מסונכרן Firebase'
+              ? 'אונליין — מסונכרן Supabase'
               : syncError
               ? `שגיאת סנכרון: ${syncError}`
-              : 'מצב מקומי — חבר Firebase לסנכרון בין מכשירים'}
+              : 'מצב מקומי — חבר Supabase לסנכרון בין מכשירים'}
           </button>
         </form>
 
@@ -1112,7 +1128,7 @@ export default function App() {
                   className="text-amber-300 hover:underline flex items-center gap-1"
                 >
                   <CloudOff className="w-3 h-3" />
-                  {syncError ? `שגיאת סנכרון (${syncError})` : 'לא מחובר לענן — לחץ להגדרת Firebase'}
+                  {syncError ? `שגיאת סנכרון (${syncError})` : 'לא מחובר לענן — לחץ להגדרת Supabase'}
                 </button>
               )}
             </div>
